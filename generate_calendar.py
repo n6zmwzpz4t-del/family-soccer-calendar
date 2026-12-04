@@ -5516,6 +5516,8 @@ def build_calendar(
             if re.search(r"\bTBC\b", location, flags=re.IGNORECASE)
             else waze_url(location, latitude, longitude)
         )
+        if fixture.get("source_type") == "warren_lake_teeball":
+            navigation_url = waze_url(fixture["venue"], latitude, longitude)
 
         round_text = format_round_text(fixture["round"])
         source_url = clean(fixture.get("source_url"))
@@ -5653,8 +5655,35 @@ def warren_lake_base(timezone: ZoneInfo) -> dict[str, Any]:
     }
 
 
+def warren_lake_seed(timezone: ZoneInfo) -> list[dict[str, Any]]:
+    """Official team draw supplied by the parent on 4 December 2026."""
+    team = "Harrisdale Hawks Challenge ShopFitters"
+    draw = [
+        ("11:55", "Diamond 7", "Forrestfield Flyers Roos", team),
+        ("12:50", "Diamond 6", team, "Morley Eagles Prime Starz"),
+        ("14:10", "Diamond TBC", team, "Opponent TBC"),
+    ]
+    fixtures = []
+    for index, (time, field, home, away) in enumerate(draw, 1):
+        fixture = warren_lake_base(timezone)
+        source_id = f"warren-lake-35091-{index}"
+        fixture.update({
+            "source_id": source_id, "uid": source_id + "@family-soccer-calendar",
+            "start": datetime.fromisoformat(f"{WARREN_LAKE_DATE}T{time}").replace(tzinfo=timezone),
+            "field": field, "home": home, "away": away,
+        })
+        if index == 3:
+            fixture.update({
+                "status": "TENTATIVE",
+                "display_title": "Warren Lake Carnival — Final round",
+                "notes": "Warren Lake Carnival — final-round opponent and diamond determined on the day based on earlier results.",
+            })
+        fixtures.append(fixture)
+    return fixtures
+
+
 def parse_warren_lake_rows(rows: list[list[str]], timezone: ZoneInfo) -> list[dict[str, Any]]:
-    """Parse the public Date/Time, Diamond, Home Team, score, Away Team table."""
+    """Parse the official team-specific draw; retain the unallocated final."""
     result = []
     for row in rows:
         if len(row) < 4:
@@ -5668,8 +5697,7 @@ def parse_warren_lake_rows(rows: list[list[str]], timezone: ZoneInfo) -> list[di
         if not re.search(r"\d{1,2}:\d{2}", date_text):
             continue
         diamond, home, away = clean(row[1]), clean(row[2]), clean(row[-1])
-        if not (home and away and ("harrisdale" in home.casefold() or "harrisdale" in away.casefold())):
-            # Unallocated finals or other teams are not Tate's fixtures.
+        if not (home and away and any("harrisdale hawks challenge shopfitters" in team.casefold() for team in (home, away))):
             continue
         if not re.fullmatch(r"(?:Diamond\s*)?\d+[A-Za-z]?", diamond, re.I):
             raise ValueError("Unrecognised Warren Lake diamond")
@@ -5677,35 +5705,47 @@ def parse_warren_lake_rows(rows: list[list[str]], timezone: ZoneInfo) -> list[di
             diamond = "Diamond " + diamond
         if any(x["start"] == start for x in result):
             raise ValueError("Duplicate Warren Lake start time")
-        source_id = f"warren-lake-35091-{len(result) + 1}"
         fixture = warren_lake_base(timezone)
-        fixture.update({
-            "source_id": source_id, "uid": source_id + "@family-soccer-calendar",
-            "start": start, "home": home, "away": away, "field": diamond,
-            "display_title": f"{short_team_name(home)} vs {short_team_name(away)}",
-        })
+        fixture.update({"start": start, "home": home, "away": away, "field": diamond})
         if len(row) == 7:
             fixture["home_score"] = normalise_score(row[3])
             fixture["away_score"] = normalise_score(row[5])
         result.append(fixture)
-    if not result or len(result) > 4:
-        raise ValueError("No valid Harrisdale carnival draw or unexpected game count")
-    return sorted(result, key=lambda f: f["start"])
+    if len(result) not in (2, 3):
+        raise ValueError("Unexpected Warren Lake game count")
+    result.sort(key=lambda f: f["start"])
+    if len(result) == 2:
+        final = warren_lake_seed(timezone)[2]
+        # The unallocated final is a two-cell, colspan row.
+        for row in rows:
+            if len(row) >= 2 and "final round fixtures" in " ".join(row[1:]).casefold():
+                final_start = dateparser.parse(clean(row[0]), dayfirst=True).replace(tzinfo=timezone)
+                if final_start.date().isoformat() == WARREN_LAKE_DATE:
+                    final["start"] = final_start
+        result.append(final)
+    if not result[0]["start"] < result[1]["start"] < result[2]["start"]:
+        raise ValueError("Warren Lake fixture times are not chronological")
+    for index, fixture in enumerate(result, 1):
+        source_id = f"warren-lake-35091-{index}"
+        fixture.update({"source_id": source_id, "uid": source_id + "@family-soccer-calendar"})
+    return result
 
 
 async def refresh_warren_lake(browser: Any, timezone: ZoneInfo) -> list[dict[str, Any]]:
-    # Cache the last successfully published fixtures in the existing debug file,
-    # which is committed alongside the ICS. Do not erase them during an outage.
-    cached = []
+    cached = warren_lake_seed(timezone)
     try:
         for item in json.loads(DEBUG.read_text(encoding="utf-8")).get("fixtures", []):
-            if item.get("source_type") == "warren_lake_teeball" and not item.get("all_day"):
-                fixture = dict(item)
-                fixture["start"] = datetime.fromisoformat(fixture["start"]).astimezone(timezone)
-                if fixture["start"].date().isoformat() == WARREN_LAKE_DATE:
-                    cached.append(fixture)
+            if item.get("source_type") != "warren_lake_teeball" or item.get("all_day"):
+                continue
+            fixture = dict(item)
+            fixture["start"] = datetime.fromisoformat(fixture["start"]).astimezone(timezone)
+            for index, seed in enumerate(cached):
+                if fixture.get("uid") == seed["uid"] and fixture["start"].date().isoformat() == WARREN_LAKE_DATE:
+                    cached[index] = fixture
     except (OSError, ValueError, TypeError, KeyError):
-        cached = []
+        cached = warren_lake_seed(timezone)
+    if datetime.now(timezone).date().isoformat() > WARREN_LAKE_DATE:
+        return cached
     page = None
     try:
         page = await browser.new_page()
@@ -5714,33 +5754,20 @@ async def refresh_warren_lake(browser: Any, timezone: ZoneInfo) -> list[dict[str
             raise ValueError("Warren Lake source returned an unsuccessful response")
         await page.locator("table").first.wait_for(timeout=10000)
         body = await page.locator("body").inner_text()
-        if not ("warren lake" in body.casefold() and "harrisdale" in body.casefold()):
-            raise ValueError("Warren Lake carnival or Harrisdale team not found")
+        if not ("warren lake" in body.casefold() and "harrisdale hawks challenge shopfitters" in body.casefold()):
+            raise ValueError("Warren Lake carnival or exact Harrisdale team not found")
         rows = await page.locator("table tr").evaluate_all(
             "(rows) => rows.map(row => Array.from(row.querySelectorAll('td')).map(cell => cell.innerText.trim()))"
         )
         fixtures = parse_warren_lake_rows(rows, timezone)
-        if len(fixtures) < len(cached):
-            raise ValueError("Warren Lake draw unexpectedly lost published matches")
+        if cached[2]["status"] == "CONFIRMED" and fixtures[2]["status"] == "TENTATIVE":
+            fixtures[2] = cached[2]
         for fixture in fixtures:
             print(f"Warren Lake: {fixture['start'].isoformat()} | {fixture['home']} vs {fixture['away']} | {fixture['field']}")
         return fixtures
     except Exception as exc:
-        print(f"Warren Lake fixture warning: {exc}")
-        if cached:
-            return cached
-        fixture = warren_lake_base(timezone)
-        fixture.update({
-            "source_id": "warren-lake-35091-placeholder",
-            "uid": "warren-lake-35091-placeholder@family-soccer-calendar",
-            "start": datetime.fromisoformat(WARREN_LAKE_DATE).replace(tzinfo=timezone),
-            "home": "Harrisdale Hawks", "away": "Opponent TBC", "field": "",
-            "display_title": "Warren Lake Carnival — fixtures TBC",
-            "all_day": True, "duration_minutes": 1440, "reminder_minutes": 0,
-            "status": "TENTATIVE", "time_label": "Time TBC",
-            "notes": "Individual match times, opponents and diamonds not yet verified. See official draw.",
-        })
-        return [fixture]
+        print(f"Warren Lake fixture warning: {exc}; retaining official draw")
+        return cached
     finally:
         if page is not None:
             await page.close()
