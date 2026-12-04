@@ -5636,6 +5636,116 @@ def build_calendar(
     return "\r\n".join(fold_ics_line(line) for line in lines) + "\r\n"
 
 
+
+WARREN_LAKE_URL = "https://manager.tbawa.com.au/Public/TeamGames/35091"
+WARREN_LAKE_DATE = "2026-12-06"
+WARREN_LAKE_VENUE = "Dianella Open Space"
+
+
+def warren_lake_base(timezone: ZoneInfo) -> dict[str, Any]:
+    return {
+        "label": "Tate", "sport_icon": "🥎", "sport_name": "TeeBall",
+        "source_type": "warren_lake_teeball", "source_url": WARREN_LAKE_URL,
+        "venue": WARREN_LAKE_VENUE, "round": "", "time_label": "Start",
+        "latitude": None, "longitude": None, "home_score": "", "away_score": "",
+        "duration_minutes": 40, "reminder_minutes": 90, "all_day": False,
+        "status": "CONFIRMED", "notes": "Warren Lake Carnival",
+    }
+
+
+def parse_warren_lake_rows(rows: list[list[str]], timezone: ZoneInfo) -> list[dict[str, Any]]:
+    """Parse the public Date/Time, Diamond, Home Team, score, Away Team table."""
+    result = []
+    for row in rows:
+        if len(row) < 4:
+            continue
+        date_text = clean(row[0])
+        if not re.match(r"^\d{1,2}/\d{1,2}/\d{4}\b", date_text):
+            continue
+        start = dateparser.parse(date_text, dayfirst=True).replace(tzinfo=timezone)
+        if start.date().isoformat() != WARREN_LAKE_DATE:
+            raise ValueError("Unexpected Warren Lake fixture date")
+        if not re.search(r"\d{1,2}:\d{2}", date_text):
+            continue
+        diamond, home, away = clean(row[1]), clean(row[2]), clean(row[-1])
+        if not (home and away and ("harrisdale" in home.casefold() or "harrisdale" in away.casefold())):
+            # Unallocated finals or other teams are not Tate's fixtures.
+            continue
+        if not re.fullmatch(r"(?:Diamond\s*)?\d+[A-Za-z]?", diamond, re.I):
+            raise ValueError("Unrecognised Warren Lake diamond")
+        if not diamond.lower().startswith("diamond"):
+            diamond = "Diamond " + diamond
+        if any(x["start"] == start for x in result):
+            raise ValueError("Duplicate Warren Lake start time")
+        source_id = f"warren-lake-35091-{len(result) + 1}"
+        fixture = warren_lake_base(timezone)
+        fixture.update({
+            "source_id": source_id, "uid": source_id + "@family-soccer-calendar",
+            "start": start, "home": home, "away": away, "field": diamond,
+            "display_title": f"{short_team_name(home)} vs {short_team_name(away)}",
+        })
+        if len(row) == 7:
+            fixture["home_score"] = normalise_score(row[3])
+            fixture["away_score"] = normalise_score(row[5])
+        result.append(fixture)
+    if not result or len(result) > 4:
+        raise ValueError("No valid Harrisdale carnival draw or unexpected game count")
+    return sorted(result, key=lambda f: f["start"])
+
+
+async def refresh_warren_lake(browser: Any, timezone: ZoneInfo) -> list[dict[str, Any]]:
+    # Cache the last successfully published fixtures in the existing debug file,
+    # which is committed alongside the ICS. Do not erase them during an outage.
+    cached = []
+    try:
+        for item in json.loads(DEBUG.read_text(encoding="utf-8")).get("fixtures", []):
+            if item.get("source_type") == "warren_lake_teeball" and not item.get("all_day"):
+                fixture = dict(item)
+                fixture["start"] = datetime.fromisoformat(fixture["start"]).astimezone(timezone)
+                if fixture["start"].date().isoformat() == WARREN_LAKE_DATE:
+                    cached.append(fixture)
+    except (OSError, ValueError, TypeError, KeyError):
+        cached = []
+    page = None
+    try:
+        page = await browser.new_page()
+        response = await page.goto(WARREN_LAKE_URL, wait_until="domcontentloaded", timeout=30000)
+        if response is None or not response.ok:
+            raise ValueError("Warren Lake source returned an unsuccessful response")
+        await page.locator("table").first.wait_for(timeout=10000)
+        body = await page.locator("body").inner_text()
+        if not ("warren lake" in body.casefold() and "harrisdale" in body.casefold()):
+            raise ValueError("Warren Lake carnival or Harrisdale team not found")
+        rows = await page.locator("table tr").evaluate_all(
+            "(rows) => rows.map(row => Array.from(row.querySelectorAll('td')).map(cell => cell.innerText.trim()))"
+        )
+        fixtures = parse_warren_lake_rows(rows, timezone)
+        if len(fixtures) < len(cached):
+            raise ValueError("Warren Lake draw unexpectedly lost published matches")
+        for fixture in fixtures:
+            print(f"Warren Lake: {fixture['start'].isoformat()} | {fixture['home']} vs {fixture['away']} | {fixture['field']}")
+        return fixtures
+    except Exception as exc:
+        print(f"Warren Lake fixture warning: {exc}")
+        if cached:
+            return cached
+        fixture = warren_lake_base(timezone)
+        fixture.update({
+            "source_id": "warren-lake-35091-placeholder",
+            "uid": "warren-lake-35091-placeholder@family-soccer-calendar",
+            "start": datetime.fromisoformat(WARREN_LAKE_DATE).replace(tzinfo=timezone),
+            "home": "Harrisdale Hawks", "away": "Opponent TBC", "field": "",
+            "display_title": "Warren Lake Carnival — fixtures TBC",
+            "all_day": True, "duration_minutes": 1440, "reminder_minutes": 0,
+            "status": "TENTATIVE", "time_label": "Time TBC",
+            "notes": "Individual match times, opponents and diamonds not yet verified. See official draw.",
+        })
+        return [fixture]
+    finally:
+        if page is not None:
+            await page.close()
+
+
 async def main() -> None:
     timezone = ZoneInfo(CONFIG["timezone"])
     all_fixtures: list[dict[str, Any]] = []
@@ -5700,6 +5810,7 @@ async def main() -> None:
             soccer_ladders
         )
 
+        all_fixtures.extend(await refresh_warren_lake(browser, timezone))
         await browser.close()
 
     teeball_fixtures, teeball_debug = refresh_teeball_fixtures(timezone)
