@@ -1386,7 +1386,7 @@
             person,
             sourceType,
             status: property(block, "STATUS").toUpperCase(),
-            fixtureUrl: (description.match(/https:\/\/thornliedistricts\.com\/fixtures\?team=[a-f0-9-]+/i) || [])[0] || "",
+            fixtureUrl: (description.match(/https:\/\/(?:thornliedistricts\.com\/fixtures\?team=[a-f0-9-]+|manager\.tbawa\.com\.au\/Public\/TeamGames\/\d+)/i) || [])[0] || "",
             location,
             wazeUrl,
             coordinates:
