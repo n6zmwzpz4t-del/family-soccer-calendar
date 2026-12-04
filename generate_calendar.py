@@ -5639,7 +5639,7 @@ def build_calendar(
 
 
 
-WARREN_LAKE_URL = "https://manager.tbawa.com.au/Public/TeamGames/35091"
+WARREN_LAKE_URL = "https://manager.tbawa.com.au/Public/TeamGames/35107"
 WARREN_LAKE_DATE = "2026-12-06"
 WARREN_LAKE_VENUE = "Dianella Open Space"
 
@@ -5741,6 +5741,7 @@ async def refresh_warren_lake(browser: Any, timezone: ZoneInfo) -> list[dict[str
             fixture["start"] = datetime.fromisoformat(fixture["start"]).astimezone(timezone)
             for index, seed in enumerate(cached):
                 if fixture.get("uid") == seed["uid"] and fixture["start"].date().isoformat() == WARREN_LAKE_DATE:
+                    fixture["source_url"] = WARREN_LAKE_URL
                     cached[index] = fixture
     except (OSError, ValueError, TypeError, KeyError):
         cached = warren_lake_seed(timezone)
