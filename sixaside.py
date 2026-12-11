@@ -231,17 +231,30 @@ def calendar_records(draw: dict[str, Any], results: dict[str, Any], previous: di
                 "away_score": str(score["a"]) if score else "",
             })
         if not any(fixture_round(g) == "10" for g in incoming):
+            # The league sends first and second to the grand final. Show the
+            # expected pairing once the last regular round has its scores.
+            last_round = [
+                g for g in draw["games"] if g["div"] == division and str(g["round"]) == "9"
+            ]
+            opponent = "Opponent TBC"
+            title = f"{division} {team} — 6-a-side finals / placing — Placeholder"
+            notes = "Finals and placing games on Monday 14 December. Awaiting the official draw."
+            if last_round and all(g["id"] in results for g in last_round):
+                top_two = [r["team"] for r in division_ladder(draw, results, division)["rows"][:2]]
+                if team in top_two and len(top_two) == 2:
+                    opponent = next(t for t in top_two if t != team)
+                    title = f"{division} {team} vs {opponent} — Grand Final (tentative)"
+                    notes = "Expected grand-final pairing based on the league ladder. Kick-off and pitch await the official draw."
             incoming.append({
                 "label": label, "division": division, "source_id": f"2026-{division}-{label}-finals-placeholder",
                 "source_type": "proper_player_sixaside", "source_url": SOURCE_URL,
-                "start": FINALS_DATE + "T17:00:00+08:00", "home": team, "away": "Opponent TBC",
+                "start": FINALS_DATE + "T17:00:00+08:00", "home": team, "away": opponent,
                 "venue": "Rossiter Pavilion, Piara Waters", "field": "Pitch TBC",
                 "round": "Finals and placing games — Placeholder", "sport_icon": "⚽", "sport_name": "6-a-side Soccer",
                 "time_label": "Window from", "time_window": "5pm–8pm · finals kick-off TBC",
                 "duration_minutes": 180, "reminder_minutes": 90, "all_day": False,
-                "status": "TENTATIVE", "display_title": f"{division} {team} — 6-a-side finals / placing — Placeholder",
-                "notes": ("Finals and placing games on Monday 14 December. Draw published after Round 9. "
-                          "5pm–8pm is a provisional window; kick-off, opponent and pitch TBC."),
+                "status": "TENTATIVE", "display_title": title,
+                "notes": notes + " 5pm–8pm is a calendar hold.",
                 "home_score": "", "away_score": "",
             })
         for fixture in incoming:
