@@ -14,8 +14,8 @@ from bs4 import BeautifulSoup
 from icalendar import Calendar, Event
 
 PERTH = ZoneInfo('Australia/Perth')
-# Same Timely calendar and term page used by calendar_digest.py/sjbc_sources.py.
-FEED_URL = 'https://timelyapp.time.ly/api/calendars/54716732/export?format=ics&no_html=true'
+# Official all-calendars feed listed in the school's Teamup preferences.
+FEED_URL = 'https://ics.teamup.com/feed/kskkakeiyg5rcb4c8f/0.ics'
 TERM_URL = 'https://www.stjohnbosco.wa.edu.au/term-dates-and-day-structures/'
 RELIGION = re.compile(r'\b(mass|eucharist\w*|confirmation|communion|reconciliation|liturgy|liturgies|liturgical|prayer|rosary|sacrament\w*|pentecost|lent|advent|ash wednesday|holy\s+\w+|catholic|religious education|rea|cpaf|archbishop|lifelink|vinnies|jubilee cross|ministry|retreat|loving for life|christmas|nativity|baptism|blessing|ascension|assumption|all saints|all souls|st[ .]*valentine.?s day|feast day|stations of the cross|sacramental)\b', re.I)
 FRIENDS_MEETING = re.compile(r'\b(?:friends of st john bosco|fsjb)\b.*\bmeetings?\b|\bmeetings?\b.*\b(?:friends of st john bosco|fsjb)\b', re.I)
@@ -76,6 +76,9 @@ def years_in(text):
     # Kindy/PP through a year is an inclusive range, not only the last year.
     for n in re.findall(r'\b(?:kindergarten|kindy|pre-primary|pp)\s*(?:to|-|–)\s*(?:year\s*)?(\d+)', text, re.I):
         result.update(range(0, int(n)+1))
+    # School shorthand such as K-10 covers every year up to 10.
+    for n in re.findall(r'\bK\s*(?:-|–|to)\s*(\d{1,2})\b', text, re.I):
+        result.update(range(0, int(n) + 1))
     return result
 
 
@@ -105,7 +108,8 @@ def audience(event, config, year):
     primary = bool(re.search(r'\bprimary\b', title+' '+tags, re.I))
     secondary = bool(re.search(r'\b(?:secondary|high school)\b', title+' '+tags, re.I))
     whole = bool(re.search(r'whole (?:college|school)|all students|all families', title+' '+tags, re.I))
-    if re.search(r'\b(girls|mother.?daughter|big sister)\b', title, re.I):
+    school_dates = bool(re.search(r'school holidays/term dates|public holidays', tags, re.I))
+    if re.search(r'\b(girls|mother.?daughter|big sister)\b', title, re.I) and not re.search(r'\b(boys|mixed)\b', title, re.I):
         return []
     if re.search(r'\b(atar|wace)\b', title, re.I) and not scopes:
         scopes = {11, 12}
@@ -127,7 +131,7 @@ def audience(event, config, year):
                 continue
             if secondary and not primary and grade < 7:
                 continue
-            if not (primary or secondary or whole or CLOSURE.search(title)):
+            if not (primary or secondary or whole or school_dates or CLOSURE.search(title)):
                 # Include genuinely general family events, not unidentified teams.
                 if not re.search(r'book (?:week|fair)|uniform shop|parent.*interview|learning journey|disco|photo|father.?s day|mother.?s day|school holiday|term\s*\d|student.*commence|student.*conclude|teacher appreciation|friends of st john bosco', title, re.I):
                     continue
@@ -168,8 +172,9 @@ def normalise_feed(raw, config, now):
         if not closed and RELIGION.search(title+' '+tags_of(original)):
             exclusions.append({'title': title, 'reason': 'religious'})
             continue
-        # The term page supplies authoritative, child-specific boundaries.
-        if re.search(r'\bterm\s*[1-4]\b', title, re.I) and re.search(r'commence|conclude|start|end', title, re.I) and not re.search(r'pre-kindergarten|administration', title, re.I):
+        # Term and closure dates now come from Teamup; week-number markers
+        # and administration-only events are not pupil calendar entries.
+        if re.search(r'\bterm\s*[1-4]\s*,?\s*week\s*\d+', title, re.I) or re.search(r'\badministration\b', title, re.I):
             continue
         names = audience(original, config, max(now.year, start.year))
         if not names:
@@ -279,8 +284,9 @@ def term_events(html, config, now):
                         start = datetime.combine(ds[0],datetime.min.time(),PERTH).replace(hour=int(a)%12+(12 if ap.lower()=='pm' else 0),minute=int(am or 0))
                         end = start.replace(hour=int(b)%12+(12 if bp.lower()=='pm' else 0),minute=int(bm or 0))
                     output.append(make_event(f'interviews-{ds[0]}','Parent–teacher–student interviews',start,end,who))
-    if term_counts.get(now.year) != 4:
-        raise ValueError(f'Could not verify all four terms for {now.year}; previous feed preserved')
+    for year, count in term_counts.items():
+        if count != 4:
+            raise ValueError(f'Could not verify all four terms for {year}; previous feed preserved')
     return output
 
 
@@ -294,14 +300,14 @@ def fingerprint(event):
 def build(raw, html, config, now, previous=None):
     events, exclusions = normalise_feed(raw, config, now)
     terms = term_events(html, config, now)
-    # Term-page closures replace duplicate Timely entries on the same date.
+    # Term-page closures replace duplicate feed entries on the same date.
     closures = {date_only(e.decoded('DTSTART')) for e in terms if 'Student-free day' in str(e['SUMMARY'])}
     events = [e for e in events if not ('Student-free day' in str(e['SUMMARY']) and date_only(e.decoded('DTSTART')) in closures)]
     for term in terms:
         day = date_only(term.decoded('DTSTART'))
         title = str(term['SUMMARY'])
         if title.startswith('First day'):
-            duplicate = r'students? commence'
+            duplicate = r'students? (?:commence|start)'
         elif title.startswith('Public holiday'):
             duplicate = r'public holiday|college closed'
         elif title.startswith('Parent–teacher'):
