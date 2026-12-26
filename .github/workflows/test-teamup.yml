@@ -39,3 +39,15 @@ jobs:
           assert not any('term 1, week' in t.lower() for d,t in e), 'Weekly markers excluded'
           assert not any('friends of st john bosco' in t.lower() and 'meeting' in t.lower() for d,t in e), 'Meetings excluded'
           PY
+      - name: Verify the published subscription
+        run: |
+          python - <<'PY'
+          import urllib.request
+          from datetime import date
+          from icalendar import Calendar
+          url = 'https://n6zmwzpz4t-del.github.io/family-soccer-calendar/school.ics'
+          raw = urllib.request.urlopen(url, timeout=60).read()
+          events = Calendar.from_ical(raw).walk('VEVENT')
+          assert any(e.decoded('DTSTART') == date(2027,1,28) and 'student start' in str(e.get('SUMMARY','')).lower() for e in events), 'Published feed not updated yet'
+          print('Published subscription contains the 2027 first day; events:',len(events))
+          PY
