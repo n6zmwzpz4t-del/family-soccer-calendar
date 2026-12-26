@@ -1,0 +1,33 @@
+name: Test Teamup school source
+on:
+  push:
+    branches: [school-calendar-2027-teamup]
+    paths: ['.github/workflows/test-teamup.yml', 'school-calendar/**']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - run: pip install -r school-calendar/requirements.txt
+      - name: Inspect public feed
+        run: |
+          python - <<'PY'
+          import urllib.request
+          from icalendar import Calendar
+          u='https://ics.teamup.com/feed/kskkakeiyg5rcb4c8f/0.ics'
+          data=urllib.request.urlopen(urllib.request.Request(u,headers={'User-Agent':'Mozilla/5.0'}),timeout=60).read()
+          c=Calendar.from_ical(data)
+          events=c.walk('VEVENT')
+          print('Events:', len(events))
+          print('Calendar fields:', c.property_items()[:5])
+          for e in events:
+              if e.decoded('DTSTART').year == 2027:
+                  print(e.to_ical().decode())
+                  if 'student start' in str(e.get('SUMMARY','')).lower():
+                      break
+          PY
