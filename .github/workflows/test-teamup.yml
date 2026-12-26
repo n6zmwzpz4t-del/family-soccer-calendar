@@ -14,20 +14,28 @@ jobs:
         with:
           python-version: '3.13'
       - run: pip install -r school-calendar/requirements.txt
-      - name: Inspect public feed
+      - name: Build from live public school sources
+        run: python school-calendar/school_subscription.py --config school-calendar/config.json --output /tmp/school.ics
+      - name: Check 2027 dates and year groups
         run: |
           python - <<'PY'
-          import urllib.request
+          from datetime import date
           from icalendar import Calendar
-          u='https://ics.teamup.com/feed/kskkakeiyg5rcb4c8f/0.ics'
-          data=urllib.request.urlopen(urllib.request.Request(u,headers={'User-Agent':'Mozilla/5.0'}),timeout=60).read()
-          c=Calendar.from_ical(data)
-          events=c.walk('VEVENT')
-          print('Events:', len(events))
-          print('Calendar fields:', c.property_items()[:5])
-          for e in events:
-              if e.decoded('DTSTART').year == 2027:
-                  print(e.to_ical().decode())
-                  if 'student start' in str(e.get('SUMMARY','')).lower():
-                      break
+          c=Calendar.from_ical(open('/tmp/school.ics','rb').read())
+          e=[(x.decoded('DTSTART'),str(x.get('SUMMARY'))) for x in c.walk('VEVENT')]
+          for start,title in e:
+              if start.year==2027:
+                  print(start, title)
+          def has(day, *parts):
+              return any(d == day and all(p.lower() in t.lower() for p in parts) for d,t in e)
+          assert has(date(2027,1,28),'student start','Finn','Tate'), 'Both start term 1'
+          assert has(date(2027,4,9),'term 1','conclude','Finn','Tate'), 'Term 1 ends'
+          assert has(date(2027,4,27),'term 2','commence','Finn','Tate'), 'Term 2 starts'
+          assert has(date(2027,7,20),'term 3','commence','Finn','Tate'), 'Term 3 starts'
+          assert has(date(2027,10,11),'term 4','commence','Finn','Tate'), 'Term 4 starts'
+          assert has(date(2027,6,8),'student-free','Finn','Tate'), 'Student-free day'
+          assert any('Year 7 PAT Testing' in t and 'Tate' in t and 'Finn' not in t for d,t in e), 'Year 7 filtering'
+          assert any('Year 10 Immunisations' in t and 'Finn' in t and 'Tate' not in t for d,t in e), 'Year 10 filtering'
+          assert not any('term 1, week' in t.lower() for d,t in e), 'Weekly markers excluded'
+          assert not any('friends of st john bosco' in t.lower() and 'meeting' in t.lower() for d,t in e), 'Meetings excluded'
           PY
