@@ -17,7 +17,7 @@ PERTH = ZoneInfo('Australia/Perth')
 # Official all-calendars feed listed in the school's Teamup preferences.
 FEED_URL = 'https://ics.teamup.com/feed/kskkakeiyg5rcb4c8f/0.ics'
 TERM_URL = 'https://www.stjohnbosco.wa.edu.au/term-dates-and-day-structures/'
-RELIGION = re.compile(r'\b(mass|eucharist\w*|confirmation|communion|reconciliation|liturgy|liturgies|liturgical|prayer|rosary|sacrament\w*|pentecost|lent|advent|ash wednesday|holy\s+\w+|catholic|religious education|rea|cpaf|archbishop|lifelink|vinnies|jubilee cross|ministry|retreat|loving for life|christmas|nativity|baptism|blessing|ascension|assumption|all saints|all souls|st[ .]*valentine.?s day|feast day|stations of the cross|sacramental)\b', re.I)
+RELIGION = re.compile(r'\b(mass|eucharist\w*|confirmation|communion|reconciliation|liturgy|liturgies|liturgical|prayer|rosary|sacrament\w*|pentecost|lent|advent|ash wednesday|holy\s+\w+|catholic|religious education|rea|cpaf|archbishop|lifelink|vinnies|jubilee cross|ministry|retreat|loving for life|christmas|nativity|baptism|blessing|ascension|assumption|all saints|all souls|st[ .]*valentine.?s day|feast day|feast of|shrove tuesday|caritas|stations of the cross|sacramental)\b', re.I)
 FRIENDS_MEETING = re.compile(r'\b(?:friends of st john bosco|fsjb)\b.*\bmeetings?\b|\bmeetings?\b.*\b(?:friends of st john bosco|fsjb)\b', re.I)
 CLOSURE = re.compile(r'\b(student[ -]free|pupil[ -]free|staff development|professional development|teacher training)\b', re.I)
 YEAR_PREFIX = r'(?:years?|yrs?|y)\s*'
@@ -70,9 +70,10 @@ def years_in(text):
     result = set()
     for match in YEAR_GROUP.finditer(text):
         part = match.group(1)
-        result.update(int(n) for n in re.findall(r'\d+', part))
+        result.update(int(n) for n in re.findall(r'\d+', part) if int(n) <= 12)
         for a, b in re.findall(r'(\d+)\s*(?:-|–|—|to)\s*(?:'+YEAR_PREFIX+r')?(\d+)', part, re.I):
-            result.update(range(int(a), int(b)+1))
+            if int(a) <= int(b) <= 12:
+                result.update(range(int(a), int(b)+1))
     # Kindy/PP through a year is an inclusive range, not only the last year.
     for n in re.findall(r'\b(?:kindergarten|kindy|pre-primary|pp)\s*(?:to|-|–)\s*(?:year\s*)?(\d+)', text, re.I):
         result.update(range(0, int(n)+1))
@@ -99,6 +100,11 @@ def tags_of(event):
 
 def audience(event, config, year):
     title, desc, tags = plain(event.get('SUMMARY')), plain(event.get('DESCRIPTION')), tags_of(event)
+    # Future intake/orientation events refer to next year's students, unless
+    # the title explicitly identifies the current-year audience.
+    future_years = [int(y) for y in re.findall(r'\b20\d{2}\b', title)]
+    if any(y > year for y in future_years) and not re.search(r'\bcurrent\s+(?:years?|yrs?|y)\s*\d+', title, re.I):
+        return []
     title_classes = {c.lower() for c in CLASS.findall(title)}
     scopes = years_in(title) or years_in(tags)
     if not scopes and re.search(r'selected students|for (?:students|years)|students from', desc, re.I):
@@ -186,7 +192,7 @@ def normalise_feed(raw, config, now):
             if key in original:
                 event[key] = copy.deepcopy(original[key])
         event.add('summary', ('Student-free day' if closed else display_title(title)) + ' — ' + ' & '.join(names))
-        event.add('description', 'Applies to: '+ ' and '.join(names) + '.\n' +
+        event.add('description', 'Relevant to: '+ ' and '.join(names) + '.\n' +
                   ('No school for students.' if closed else clean_description(original.get('DESCRIPTION'))))
         output.append(event)
     return output, exclusions
